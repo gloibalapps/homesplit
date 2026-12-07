@@ -18,6 +18,7 @@ export default function SettingsScreen() {
   const {
     state, resetData, addMember, updateMember, removeMember,
     getMemberOutstandingBalance, closeMonth, getMonthlyArchives,
+    syncCode, createSync, joinSync, leaveSync, selectMe,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -27,6 +28,26 @@ export default function SettingsScreen() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [closeMonthModal, setCloseMonthModal] = useState(false);
+
+  const [joinCode, setJoinCode] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMsg, setSyncMsg] = useState('');
+
+  const handleCreateSync = async () => {
+    setSyncBusy(true);
+    try { await createSync(); setSyncMsg(''); } catch { setSyncMsg('Could not create sync. Check your connection.'); }
+    setSyncBusy(false);
+  };
+  const handleJoinSync = async () => {
+    if (!joinCode.trim()) return;
+    setSyncBusy(true);
+    try {
+      const ok = await joinSync(joinCode);
+      setSyncMsg(ok ? 'Joined. Tap your name under Members to set who you are.' : 'Household code not found.');
+      if (ok) setJoinCode('');
+    } catch { setSyncMsg('Could not join. Check your connection.'); }
+    setSyncBusy(false);
+  };
 
   const archives = getMonthlyArchives();
   const activeMonthLabel = getMonthLabel(state.activeMonthKey ?? '');
@@ -252,6 +273,45 @@ export default function SettingsScreen() {
             <Text style={styles.emptyArchiveText}>No archived months yet</Text>
           </View>
         )}
+
+        {/* ── Sync ── */}
+        <Text style={styles.sectionTitle}>Household Sync</Text>
+        <View style={[styles.card, { padding: 14, gap: 10 }]}>
+          {syncCode ? (
+            <>
+              <Text style={styles.aboutSub}>Share this code with your household to sync devices:</Text>
+              <Text selectable style={styles.aboutText}>{syncCode}</Text>
+              {!(state?.members ?? []).some(m => m.id === state.currentUserId) && (
+                <>
+                  <Text style={styles.aboutSub}>Who are you?</Text>
+                  {(state?.members ?? []).map(m => (
+                    <Pressable key={m.id} onPress={() => selectMe(m.id)} style={styles.addMemberBtn}>
+                      <Text style={styles.memberName}>{m.name}</Text>
+                    </Pressable>
+                  ))}
+                </>
+              )}
+              <Pressable onPress={leaveSync} style={styles.addMemberBtn}>
+                <Text style={styles.memberName}>Stop syncing on this device</Text>
+              </Pressable>
+            </>
+          ) : (
+            <>
+              <GradientButton title={syncBusy ? 'Working…' : 'Start syncing this household'} onPress={handleCreateSync} />
+              <TextInput
+                style={styles.editInput}
+                value={joinCode}
+                onChangeText={setJoinCode}
+                placeholder="Or enter a household code"
+                placeholderTextColor={theme.colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <GradientButton title="Join household" onPress={handleJoinSync} />
+            </>
+          )}
+          {!!syncMsg && <Text style={styles.aboutSub}>{syncMsg}</Text>}
+        </View>
 
         {/* ── Data ── */}
         <Text style={styles.sectionTitle}>Data</Text>

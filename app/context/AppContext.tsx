@@ -1,5 +1,7 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from 'react';
+import { AppState as RNAppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createHousehold, pushHousehold, pullHousehold } from '../utils/sync';
 import {
   type AppState, type Member, type Expense, type Settlement, type MonthlyArchive,
   type CategoryType, CATEGORIES, FALLBACK_CATEGORY,
@@ -7,6 +9,7 @@ import {
 } from '../types';
 
 const STORAGE_KEY = 'homesplit_data';
+const SYNC_KEY = 'houseflow_sync_code';
 
 interface AppContextType {
   state: AppState;
@@ -32,6 +35,11 @@ interface AppContextType {
   getDisabledCategories: (memberId: string) => string[];
   setDisabledCategories: (memberId: string, disabled: string[]) => void;
   getActiveCategories: (memberId: string) => CategoryType[];
+  syncCode: string | null;
+  createSync: () => Promise<string>;
+  joinSync: (code: string) => Promise<boolean>;
+  leaveSync: () => Promise<void>;
+  selectMe: (memberId: string) => void;
 }
 
 const defaultState: AppState = {
@@ -52,9 +60,44 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [newMonthDismissed, setNewMonthDismissed] = useState(false);
 
+  const [syncCode, setSyncCode] = useState<string | null>(null);
+  const syncRef = useRef<string | null>(null);
+  const pushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stateRef = useRef<AppState>(defaultState);
+
+  const normalise = (parsed: AppState): AppState => ({
+    ...parsed,
+    monthlyArchives: parsed.monthlyArchives ?? [],
+    activeMonthKey: parsed.activeMonthKey ?? getCurrentMonthKey(),
+    memberCategoryPrefs: parsed.memberCategoryPrefs ?? {},
+  });
+
+  const pullRemote = useCallback(async () => {
+    const code = syncRef.current;
+    if (!code) return;
+    try {
+      const remote = await pullHousehold(code);
+      if (remote && Object.keys(remote).length > 0) {
+        const next = normalise({ ...(remote as AppState), currentUserId: stateRef.current.currentUserId });
+        stateRef.current = next;
+        setState(next);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      }
+    } catch (e) {
+      console.warn('Sync pull failed', e);
+    }
+  }, []);
+
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    const sub = RNAppState.addEventListener('change', st => {
+      if (st === 'active') pullRemote();
+    });
+    return () => sub.remove();
+  }, [pullRemote]);
 
   const loadData = async () => {
     try {
@@ -65,7 +108,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!parsed.monthlyArchives) parsed.monthlyArchives = [];
         if (!parsed.activeMonthKey) parsed.activeMonthKey = getCurrentMonthKey();
         if (!parsed.memberCategoryPrefs) parsed.memberCategoryPrefs = {};
+        stateRef.current = parsed;
         setState(parsed);
+      }
+      const code = await AsyncStorage.getItem(SYNC_KEY);
+      if (code) {
+        syncRef.current = code;
+        setSyncCode(code);
+        await pullRemote();
       }
     } catch (e) {
       console.warn('Failed to load data', e);
@@ -75,6 +125,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   };
 
   const persist = async (newState: AppState) => {
+    stateRef.current = newState;
+    if (syncRef.current) {
+      if (pushTimer.current) clearTimeout(pushTimer.current);
+      pushTimer.current = setTimeout(() => {
+        const code = syncRef.current;
+        if (code) pushHousehold(code, stateRef.current).catch(e => console.warn('Sync push failed', e));
+      }, 600);
+    }
     try {
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(newState));
     } catch (e) {
@@ -342,6 +400,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return active;
   }, [state.memberCategoryPrefs]);
 
+  const createSync = useCallback(async (): Promise<string> => {
+    const code = await createHousehold(stateRef.current);
+    await AsyncStorage.setItem(SYNC_KEY, code);
+    syncRef.current = code;
+    setSyncCode(code);
+    return code;
+  }, []);
+
+  const joinSync = useCallback(async (raw: string): Promise<boolean> => {
+    const code = raw.trim();
+    const remote = await pullHousehold(code);
+    if (!remote || Object.keys(remote).length === 0) return false;
+    await AsyncStorage.setItem(SYNC_KEY, code);
+    syncRef.current = code;
+    setSyncCode(code);
+    const next = normalise({ ...(remote as AppState), currentUserId: '' });
+    stateRef.current = next;
+    setState(next);
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    return true;
+  }, []);
+
+  const leaveSync = useCallback(async () => {
+    await AsyncStorage.removeItem(SYNC_KEY);
+    syncRef.current = null;
+    setSyncCode(null);
+  }, []);
+
+  const selectMe = useCallback((memberId: string) => {
+    setState(prev => {
+      const updated = { ...prev, currentUserId: memberId };
+      stateRef.current = updated;
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updated)).catch(() => {});
+      return updated;
+    });
+  }, []);
+
   return (
     <AppContext.Provider value={{
       state, loading, setCurrentUser, setMembers, addMember, updateMember, removeMember,
@@ -349,6 +444,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       getBalances, getNetBalance, getMemberName, getMemberOutstandingBalance,
       closeMonth, getMonthlyArchives, shouldPromptNewMonth, dismissNewMonthPrompt,
       getDisabledCategories, setDisabledCategories, getActiveCategories,
+      syncCode, createSync, joinSync, leaveSync, selectMe,
     }}>
       {children}
     </AppContext.Provider>
