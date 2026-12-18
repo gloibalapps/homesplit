@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, Pressable, ScrollView, Alert, TextInput,
-  KeyboardAvoidingView, Platform, Modal,
+  KeyboardAvoidingView, Platform, Modal, Share,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -13,12 +13,15 @@ import { useApp } from './context/AppContext';
 import { getMonthLabel } from './types';
 import Avatar from './components/Avatar';
 import GradientButton from './components/GradientButton';
+import * as Linking from 'expo-linking';
+import { startGoogleLogin, handleGoogleCallback, getGoogleUser, signOutGoogle, type GoogleUser } from './utils/googleAuth';
 
 export default function SettingsScreen() {
   const {
     state, resetData, addMember, updateMember, removeMember,
     getMemberOutstandingBalance, closeMonth, getMonthlyArchives,
     syncCode, createSync, joinSync, leaveSync, selectMe,
+    createLocalBackup, restoreLocalBackup, getLocalBackupDate, exportBackup, importBackup,
   } = useApp();
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -32,6 +35,48 @@ export default function SettingsScreen() {
   const [joinCode, setJoinCode] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [syncMsg, setSyncMsg] = useState('');
+  const [backupDate, setBackupDate] = useState<string | null>(null);
+  const [backupPaste, setBackupPaste] = useState('');
+  const [backupMsg, setBackupMsg] = useState('');
+  const [googleUser, setGoogleUser] = useState<GoogleUser | null>(null);
+  const [googleMsg, setGoogleMsg] = useState('');
+
+  useEffect(() => {
+    getGoogleUser().then(setGoogleUser).catch(() => {});
+    const handle = async (url: string | null) => {
+      if (!url || !url.includes('auth/callback')) return;
+      const user = await handleGoogleCallback(url).catch(() => null);
+      if (user) { setGoogleUser(user); setGoogleMsg(''); }
+      else setGoogleMsg('Google login did not finish. Check the Supabase Google setup.');
+    };
+    Linking.getInitialURL().then(handle).catch(() => {});
+    const sub = Linking.addEventListener('url', e => handle(e.url));
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => { getLocalBackupDate().then(setBackupDate).catch(() => {}); }, [getLocalBackupDate]);
+
+  const handleCreateBackup = async () => {
+    try {
+      const date = await createLocalBackup();
+      setBackupDate(date);
+      setBackupMsg('Backup saved on this phone.');
+    } catch { setBackupMsg('Could not save backup.'); }
+  };
+  const confirmRestore = (label: string, action: () => Promise<boolean>) => {
+    Alert.alert(label, 'This replaces the names, numbers and expenses currently in the app with the backup. Continue?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Restore', style: 'destructive', onPress: async () => {
+        const ok = await action().catch(() => false);
+        setBackupMsg(ok ? 'Backup restored.' : 'No valid backup found.');
+        if (ok) setBackupPaste('');
+      } },
+    ]);
+  };
+  const handleShareBackup = async () => {
+    try { await Share.share({ title: 'HomeSplit backup', message: exportBackup() }); }
+    catch { setBackupMsg('Could not share backup.'); }
+  };
 
   const handleCreateSync = async () => {
     setSyncBusy(true);
@@ -313,8 +358,50 @@ export default function SettingsScreen() {
           {!!syncMsg && <Text style={styles.aboutSub}>{syncMsg}</Text>}
         </View>
 
+        {/* ── Account ── */}
+        <Text style={styles.sectionTitle}>Account</Text>
+        <View style={[styles.card, { padding: 14, gap: 10 }]}>
+          {googleUser ? (
+            <>
+              <Text style={styles.aboutSub}>Signed in with Google as {googleUser.email}</Text>
+              <Pressable onPress={async () => { await signOutGoogle(); setGoogleUser(null); }} style={styles.addMemberBtn}>
+                <Text style={styles.memberName}>Sign out</Text>
+              </Pressable>
+            </>
+          ) : (
+            <GradientButton title="Sign in with Google" onPress={() => startGoogleLogin().catch(() => setGoogleMsg('Could not open Google login.'))} />
+          )}
+          {!!googleMsg && <Text style={styles.aboutSub}>{googleMsg}</Text>}
+        </View>
+
         {/* ── Data ── */}
         <Text style={styles.sectionTitle}>Data</Text>
+        <View style={[styles.card, { padding: 14, gap: 10 }]}>
+          <Text style={styles.aboutSub}>
+            {backupDate ? `Last backup on this phone: ${new Date(backupDate).toLocaleString()}` : 'No backup on this phone yet.'}
+          </Text>
+          <GradientButton title="Create backup on this phone" onPress={handleCreateBackup} />
+          <Pressable onPress={() => confirmRestore('Restore backup', restoreLocalBackup)} style={styles.addMemberBtn}>
+            <Text style={styles.memberName}>Restore backup from this phone</Text>
+          </Pressable>
+          <Pressable onPress={handleShareBackup} style={styles.addMemberBtn}>
+            <Text style={styles.memberName}>Share backup to save a copy</Text>
+          </Pressable>
+          <TextInput
+            style={[styles.editInput, { minHeight: 70 }]}
+            value={backupPaste}
+            onChangeText={setBackupPaste}
+            placeholder="Paste a backup here to restore it"
+            placeholderTextColor={theme.colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            multiline
+          />
+          <Pressable onPress={() => backupPaste.trim() && confirmRestore('Restore pasted backup', () => importBackup(backupPaste))} style={styles.addMemberBtn}>
+            <Text style={styles.memberName}>Restore pasted backup</Text>
+          </Pressable>
+          {!!backupMsg && <Text style={styles.aboutSub}>{backupMsg}</Text>}
+        </View>
         <Pressable onPress={handleReset} style={styles.resetBtn} accessibilityLabel="Reset all data">
           <MaterialCommunityIcons name="delete-outline" size={22} color={theme.colors.negative} />
           <Text style={styles.resetText}>Reset All Data</Text>
