@@ -10,6 +10,7 @@ import {
 
 const STORAGE_KEY = 'homesplit_data';
 const SYNC_KEY = 'houseflow_sync_code';
+const BACKUP_KEY = 'homesplit_local_backup';
 
 interface AppContextType {
   state: AppState;
@@ -40,6 +41,11 @@ interface AppContextType {
   joinSync: (code: string) => Promise<boolean>;
   leaveSync: () => Promise<void>;
   selectMe: (memberId: string) => void;
+  createLocalBackup: () => Promise<string>;
+  restoreLocalBackup: () => Promise<boolean>;
+  getLocalBackupDate: () => Promise<string | null>;
+  exportBackup: () => string;
+  importBackup: (raw: string) => Promise<boolean>;
 }
 
 const defaultState: AppState = {
@@ -437,6 +443,53 @@ export function AppProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const makeBackup = useCallback(() => JSON.stringify({
+    app: 'homesplit', version: 1, createdAt: new Date().toISOString(), data: stateRef.current,
+  }), []);
+
+  const parseBackup = (raw: string): AppState | null => {
+    try {
+      const parsed = JSON.parse(raw);
+      const data = parsed?.app === 'homesplit' ? parsed.data : parsed;
+      if (!data || !Array.isArray(data.members) || !Array.isArray(data.expenses)) return null;
+      return normalise(data as AppState);
+    } catch { return null; }
+  };
+
+  const createLocalBackup = useCallback(async (): Promise<string> => {
+    const backup = makeBackup();
+    await AsyncStorage.setItem(BACKUP_KEY, backup);
+    return JSON.parse(backup).createdAt as string;
+  }, [makeBackup]);
+
+  const getLocalBackupDate = useCallback(async (): Promise<string | null> => {
+    try {
+      const raw = await AsyncStorage.getItem(BACKUP_KEY);
+      return raw ? (JSON.parse(raw).createdAt ?? null) : null;
+    } catch { return null; }
+  }, []);
+
+  const restoreLocalBackup = useCallback(async (): Promise<boolean> => {
+    const raw = await AsyncStorage.getItem(BACKUP_KEY);
+    const data = raw ? parseBackup(raw) : null;
+    if (!data) return false;
+    stateRef.current = data;
+    setState(data);
+    await persist(data);
+    return true;
+  }, []);
+
+  const exportBackup = useCallback((): string => makeBackup(), [makeBackup]);
+
+  const importBackup = useCallback(async (raw: string): Promise<boolean> => {
+    const data = parseBackup(raw.trim());
+    if (!data) return false;
+    stateRef.current = data;
+    setState(data);
+    await persist(data);
+    return true;
+  }, []);
+
   return (
     <AppContext.Provider value={{
       state, loading, setCurrentUser, setMembers, addMember, updateMember, removeMember,
@@ -445,6 +498,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       closeMonth, getMonthlyArchives, shouldPromptNewMonth, dismissNewMonthPrompt,
       getDisabledCategories, setDisabledCategories, getActiveCategories,
       syncCode, createSync, joinSync, leaveSync, selectMe,
+      createLocalBackup, restoreLocalBackup, getLocalBackupDate, exportBackup, importBackup,
     }}>
       {children}
     </AppContext.Provider>
